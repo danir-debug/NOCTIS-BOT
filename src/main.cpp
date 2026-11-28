@@ -1,6 +1,6 @@
 // ============================================================================
 //  NOCTIS BOT — макро-рекордер и showcase-бот для Geometry Dash
-//  Цель: Geode SDK v5/v6 (проверено по заголовкам v6.0.0), GD 2.2091+
+//  Цель: Geode SDK 5.11.2, Geometry Dash 2.2081
 //  Платформы: Windows, Android64
 // ============================================================================
 
@@ -48,7 +48,7 @@ namespace {
     }
 
     void noctisApplySpeed() {
-        CCScheduler::get()->setTimeScale(noctisSpeed());
+        CCDirector::get()->getScheduler()->setTimeScale(noctisSpeed());
     }
 }
 
