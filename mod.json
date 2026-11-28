@@ -1,13 +1,17 @@
 {
-	"geode": "5.11.2",
-	"gd": {
-		"android": "2.2081",
-		"win": "2.2081"
-	},
-	"id": "noctis.bot",
-	"name": "NOCTIS BOT",
-	"version": "v1.0.0",
-	"developer": "Noctis",
-	"description": "Macro recorder and showcase bot with a dark UI. Record, replay and control game speed.",
-	"tags": ["utility", "bot"]
+  "geode": ">=5.11.2",
+  "gd": {
+    "version": "2.2081"
+  },
+  "id": "noctis.bot",
+  "name": "NOCTIS BOT",
+  "version": "2.0.0",
+  "developer": "NOCTIS",
+  "description": "In-game macro recorder and playback tool for Geometry Dash.",
+  "repository": "",
+  "tags": [
+    "utility",
+    "gameplay"
+  ],
+  "dependencies": {}
 }
