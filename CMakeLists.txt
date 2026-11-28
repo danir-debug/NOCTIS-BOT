@@ -1,16 +1,15 @@
 cmake_minimum_required(VERSION 3.21)
-project(NoctisBot LANGUAGES CXX)
+project(NOCTIS_BOT VERSION 2.0.0)
 
-add_library(${PROJECT_NAME} SHARED src/main.cpp)
+add_library(${PROJECT_NAME} SHARED
+    src/main.cpp
+)
 
-target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
-
-if (NOT DEFINED ENV{GEODE_SDK})
-    message(FATAL_ERROR "Unable to find Geode SDK! Please point GEODE_SDK environment variable to the SDK.")
-else()
-    message(STATUS "Found Geode: $ENV{GEODE_SDK}")
+# Point GEODE_SDK at your local Geode SDK 5.11.2 installation.
+if (NOT DEFINED GEODE_SDK)
+    message(FATAL_ERROR "GEODE_SDK is not set. Configure with -DGEODE_SDK=<path-to-Geode-SDK>.")
 endif()
 
-add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+add_subdirectory(${GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 setup_geode_mod(${PROJECT_NAME})
