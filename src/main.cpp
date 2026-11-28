@@ -1,402 +1,239 @@
-// ============================================================================
-//  NOCTIS BOT — макро-рекордер и showcase-бот для Geometry Dash
-//  Цель: Geode SDK 5.11.2, Geometry Dash 2.2081
-//  Платформы: Windows, Android64
-// ============================================================================
-
 #include <Geode/Geode.hpp>
-#include <Geode/ui/Popup.hpp>
-#include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/MenuLayer.hpp>
-#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 
-#include <cstddef>
-#include <cstdio>
+#include <algorithm>
+#include <cstdint>
+#include <fstream>
+#include <string>
 #include <vector>
 
-using namespace geode;
-using namespace cocos2d;
-
-// ----------------------------------------------------------------------------
-// Глобальное состояние бота
-// ----------------------------------------------------------------------------
+using namespace geode::prelude;
 
 namespace {
-
-    // Одно записанное действие, привязанное к тику физики (240 тиков/сек).
-    // step   — номер физического шага GJBaseGameLayer::m_currentStep;
-    // button — идентификатор кнопки/входа;
-    // player — 1 = игрок 1, 0 = игрок 2 (флаг isPlayer1 из handleButton);
-    // push   — true = нажатие, false = отпускание.
-    struct MacroAction {
-        int step;
+    struct MacroEvent {
+        std::uint64_t frame;
         int button;
-        int player;
-        bool push;
+        bool player2;
+        bool down;
     };
 
-    std::vector<MacroAction> g_macro;   // записанный макрос
-    std::size_t g_playIndex = 0;        // текущая позиция воспроизведения
-    bool g_recording  = false;          // включена запись
-    bool g_playing    = false;          // включено воспроизведение
-    bool g_resetting  = false;          // уровень перезапускается — ввод не пишем
-    int  g_speedTenths = 10;            // скорость speedhack, ×10 (10 = 1.0x)
+    class MacroState {
+    public:
+        std::vector<MacroEvent> events;
+        std::uint64_t frame = 0;
+        std::size_t playbackIndex = 0;
+        bool recording = false;
+        bool playing = false;
+        bool replayingInput = false;
+        bool autoRestart = false;
+        float speed = 1.f;
+        PlayLayer* activeLayer = nullptr;
 
-    float noctisSpeed() {
-        return g_speedTenths / 10.0f;
-    }
+        void startRecording() {
+            events.clear();
+            frame = 0;
+            playbackIndex = 0;
+            recording = true;
+            playing = false;
+            log::info("[NOCTIS] Recording started");
+        }
 
-    void noctisApplySpeed() {
-        CCDirector::get()->getScheduler()->setTimeScale(noctisSpeed());
+        void stop() {
+            recording = false;
+            playing = false;
+            playbackIndex = 0;
+            log::info("[NOCTIS] Stopped");
+        }
+
+        void startPlayback() {
+            if (events.empty()) {
+                Notification::create("NOCTIS: macro is empty", NotificationIcon::Warning)->show();
+                return;
+            }
+            recording = false;
+            playing = true;
+            frame = 0;
+            playbackIndex = 0;
+            log::info("[NOCTIS] Playback started ({} events)", events.size());
+        }
+
+        void record(int button, bool player2, bool down) {
+            if (recording && !replayingInput) {
+                events.push_back({ frame, button, player2, down });
+            }
+        }
+
+        void update(PlayLayer* layer) {
+            activeLayer = layer;
+            if (recording) {
+                ++frame;
+                return;
+            }
+            if (!playing) return;
+
+            // Process all events scheduled for this simulation frame.
+            while (playbackIndex < events.size() && events[playbackIndex].frame <= frame) {
+                auto const event = events[playbackIndex++];
+                replayingInput = true;
+                auto button = static_cast<PlayerButton>(event.button);
+                if (event.down) layer->pushButton(button, event.player2);
+                else layer->releaseButton(button, event.player2);
+                replayingInput = false;
+            }
+
+            ++frame;
+            if (playbackIndex >= events.size()) {
+                if (autoRestart) {
+                    // Loop the recorded input sequence. This is a macro loop,
+                    // not an automatic retry after a death.
+                    frame = 0;
+                    playbackIndex = 0;
+                } else {
+                    playing = false;
+                    log::info("[NOCTIS] Playback finished");
+                }
+            }
+        }
+
+        std::filesystem::path filePath() const {
+            return Mod::get()->getSaveDir() / "noctis_macro.txt";
+        }
+
+        bool save() const {
+            std::ofstream file(filePath());
+            if (!file) return false;
+            file << "NOCTIS_MACRO 1\n";
+            for (auto const& e : events) {
+                file << e.frame << ' ' << e.button << ' '
+                     << (e.player2 ? 1 : 0) << ' ' << (e.down ? 1 : 0) << '\n';
+            }
+            return file.good();
+        }
+
+        bool load() {
+            std::ifstream file(filePath());
+            if (!file) return false;
+
+            std::string header;
+            std::getline(file, header);
+            if (header != "NOCTIS_MACRO 1") return false;
+
+            std::vector<MacroEvent> loaded;
+            MacroEvent event{};
+            int player2 = 0, down = 0;
+            while (file >> event.frame >> event.button >> player2 >> down) {
+                event.player2 = player2 != 0;
+                event.down = down != 0;
+                loaded.push_back(event);
+            }
+            if (!file.eof()) return false;
+
+            events = std::move(loaded);
+            recording = playing = false;
+            frame = playbackIndex = 0;
+            return true;
+        }
+
+        void changeSpeed(float delta) {
+            speed = std::clamp(speed + delta, 0.1f, 10.f);
+            // This changes the Cocos scheduler scale globally while the mod is active.
+            CCDirector::sharedDirector()->getScheduler()->setTimeScale(speed);
+            Notification::create(
+                fmt::format("NOCTIS speed: {:.1f}x", speed),
+                NotificationIcon::Info
+            )->show();
+        }
+    };
+
+    MacroState g_state;
+
+    void showStatus(char const* message) {
+        Notification::create(message, NotificationIcon::Info)->show();
     }
 }
 
-// ----------------------------------------------------------------------------
-// Окно бота (тёмная тема, компактный центрированный макет)
-// ----------------------------------------------------------------------------
+$modify(NoctisPlayLayer, PlayLayer) {
+    void update(float dt) {
+        PlayLayer::update(dt);
+        g_state.update(this);
+    }
 
-class NoctisPopup : public geode::Popup {
-protected:
-    CCMenuItemToggler* m_recordToggle  = nullptr;
-    CCMenuItemToggler* m_playToggle    = nullptr;
-    CCLabelBMFont*     m_speedLabel    = nullptr;
-    CCLabelBMFont*     m_actionsLabel  = nullptr;
-
-    static inline NoctisPopup* s_active = nullptr;
-
-public:
-    static NoctisPopup* create() {
-        auto ret = new NoctisPopup();
-        if (ret->init(280.0f, 200.0f, "GJ_square05.png")) {
-            ret->setupContent();
-            ret->autorelease();
-            return ret;
+    void pushButton(PlayerButton button, bool player2) {
+        if (!g_state.replayingInput) {
+            g_state.record(static_cast<int>(button), player2, true);
         }
-        delete ret;
-        return nullptr;
+        PlayLayer::pushButton(button, player2);
     }
 
-    // Обновить счётчик действий, если окно открыто (вызывается из хуков).
-    static void refreshCounter() {
-        if (s_active) s_active->updateLabels();
-    }
-
-protected:
-    ~NoctisPopup() {
-        if (s_active == this) s_active = nullptr;
-    }
-
-    void setupContent() {
-        s_active = this;
-
-        float const w = m_mainLayer->getContentSize().width;
-        float const h = m_mainLayer->getContentSize().height;
-
-        // Тёмный оттенок поверх подложки (чёрный/тёмно-серый фон).
-        auto shade = CCLayerColor::create(ccc4(0, 0, 0, 110), w, h);
-        m_mainLayer->addChild(shade);
-
-        // Заголовок.
-        auto title = CCLabelBMFont::create("NOCTIS BOT", "bigFont.fnt");
-        title->setScale(0.6f);
-        title->setPosition({ w / 2.0f, h - 24.0f });
-        title->setColor(ccc3(235, 235, 245));
-        m_mainLayer->addChild(title);
-
-        // Подписи переключателей (выровнены по правому краю).
-        auto recordLabel = CCLabelBMFont::create("Record", "bigFont.fnt");
-        recordLabel->setScale(0.45f);
-        recordLabel->setAnchorPoint({ 1.0f, 0.5f });
-        recordLabel->setPosition({ 150.0f, h - 62.0f });
-        recordLabel->setColor(ccc3(255, 110, 110));
-        m_mainLayer->addChild(recordLabel);
-
-        auto playLabel = CCLabelBMFont::create("Play", "bigFont.fnt");
-        playLabel->setScale(0.45f);
-        playLabel->setAnchorPoint({ 1.0f, 0.5f });
-        playLabel->setPosition({ 150.0f, h - 94.0f });
-        playLabel->setColor(ccc3(110, 255, 140));
-        m_mainLayer->addChild(playLabel);
-
-        // Меню: переключатели, кнопки скорости и Clear.
-        auto menu = CCMenu::create();
-        menu->setPosition({ 0.0f, 0.0f });
-        m_mainLayer->addChild(menu);
-
-        m_recordToggle = CCMenuItemToggler::createWithStandardSprites(
-            this, menu_selector(NoctisPopup::onRecordToggle), 0.7f);
-        m_recordToggle->setPosition({ 185.0f, h - 62.0f });
-        menu->addChild(m_recordToggle);
-
-        m_playToggle = CCMenuItemToggler::createWithStandardSprites(
-            this, menu_selector(NoctisPopup::onPlayToggle), 0.7f);
-        m_playToggle->setPosition({ 185.0f, h - 94.0f });
-        menu->addChild(m_playToggle);
-
-        // Управление скоростью: -0.1x / значение / +0.1x.
-        auto downSpr = CCSprite::create("GJ_button_04.png");
-        downSpr->setScale(0.5f);
-        auto downText = CCLabelBMFont::create("-0.1x", "bigFont.fnt");
-        downText->setScale(0.38f);
-        downText->setPosition({ downSpr->getContentSize().width / 2.0f,
-                                downSpr->getContentSize().height / 2.0f });
-        downSpr->addChild(downText);
-        auto downItem = CCMenuItemSpriteExtra::create(
-            downSpr, this, menu_selector(NoctisPopup::onSpeedDown));
-        downItem->setPosition({ 75.0f, h - 130.0f });
-        menu->addChild(downItem);
-
-        m_speedLabel = CCLabelBMFont::create("1.0x", "goldFont.fnt");
-        m_speedLabel->setScale(0.55f);
-        m_speedLabel->setPosition({ 140.0f, h - 130.0f });
-        m_mainLayer->addChild(m_speedLabel);
-
-        auto upSpr = CCSprite::create("GJ_button_04.png");
-        upSpr->setScale(0.5f);
-        auto upText = CCLabelBMFont::create("+0.1x", "bigFont.fnt");
-        upText->setScale(0.38f);
-        upText->setPosition({ upSpr->getContentSize().width / 2.0f,
-                              upSpr->getContentSize().height / 2.0f });
-        upSpr->addChild(upText);
-        auto upItem = CCMenuItemSpriteExtra::create(
-            upSpr, this, menu_selector(NoctisPopup::onSpeedUp));
-        upItem->setPosition({ 205.0f, h - 130.0f });
-        menu->addChild(upItem);
-
-        // Счётчик записанных действий + кнопка Clear.
-        m_actionsLabel = CCLabelBMFont::create("Actions: 0", "bigFont.fnt");
-        m_actionsLabel->setScale(0.45f);
-        m_actionsLabel->setPosition({ 105.0f, h - 162.0f });
-        m_actionsLabel->setColor(ccc3(200, 200, 210));
-        m_mainLayer->addChild(m_actionsLabel);
-
-        auto clearSpr = CCSprite::create("GJ_button_04.png");
-        clearSpr->setScale(0.5f);
-        auto clearText = CCLabelBMFont::create("Clear", "bigFont.fnt");
-        clearText->setScale(0.38f);
-        clearText->setPosition({ clearSpr->getContentSize().width / 2.0f,
-                                 clearSpr->getContentSize().height / 2.0f });
-        clearSpr->addChild(clearText);
-        auto clearItem = CCMenuItemSpriteExtra::create(
-            clearSpr, this, menu_selector(NoctisPopup::onClear));
-        clearItem->setPosition({ 195.0f, h - 162.0f });
-        menu->addChild(clearItem);
-
-        this->syncToggles();
-    }
-
-    void updateLabels() {
-        if (m_speedLabel) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%.1fx", noctisSpeed());
-            m_speedLabel->setString(buf);
+    void releaseButton(PlayerButton button, bool player2) {
+        if (!g_state.replayingInput) {
+            g_state.record(static_cast<int>(button), player2, false);
         }
-        if (m_actionsLabel) {
-            m_actionsLabel->setString(
-                CCString::createWithFormat("Actions: %d", static_cast<int>(g_macro.size()))
-                    ->getCString());
-        }
-        if (m_recordToggle) m_recordToggle->toggle(g_recording);
-        if (m_playToggle)   m_playToggle->toggle(g_playing);
-    }
-
-    void syncToggles() {
-        this->updateLabels();
-    }
-
-    void setSpeedTenths(int tenths) {
-        if (tenths < 1)   tenths = 1;     // минимум 0.1x
-        if (tenths > 100) tenths = 100;   // максимум 10.0x
-        g_speedTenths = tenths;
-        noctisApplySpeed();
-        this->updateLabels();
-    }
-
-    void onRecordToggle(CCObject* sender) {
-        g_recording = !g_recording;
-        if (g_recording) {
-            // Запись взаимоисключающа с воспроизведением и начинается с нуля.
-            g_playing = false;
-            g_macro.clear();
-            g_playIndex = 0;
-        }
-        this->updateLabels();
-    }
-
-    void onPlayToggle(CCObject* sender) {
-        bool want = !g_playing;
-        if (want && g_macro.empty()) want = false; // нечего воспроизводить
-        g_playing = want;
-        if (g_playing) {
-            g_recording = false;
-            g_playIndex = 0;
-        }
-        this->updateLabels();
-    }
-
-    void onSpeedDown(CCObject* sender) {
-        this->setSpeedTenths(g_speedTenths - 1);
-    }
-
-    void onSpeedUp(CCObject* sender) {
-        this->setSpeedTenths(g_speedTenths + 1);
-    }
-
-    void onClear(CCObject* sender) {
-        g_macro.clear();
-        g_playIndex = 0;
-        this->updateLabels();
+        PlayLayer::releaseButton(button, player2);
     }
 };
 
-// ----------------------------------------------------------------------------
-// Точная запись/воспроизведение по физическим шагам (GJBaseGameLayer)
-// ----------------------------------------------------------------------------
-
-class $modify(NoctisBaseGameLayer, GJBaseGameLayer) {
-    // processCommands вызывается на каждом тике физики. После оригинала
-    // доигрываем все действия макроса, привязанные к текущему тику.
-    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-
-        if (!g_playing || g_macro.empty()) return;
-
-        int const step = this->m_currentStep;
-
-        // Пропускаем устаревшие действия (после рестарта с чекпоинта и т.п.).
-        while (g_playIndex < g_macro.size() && g_macro[g_playIndex].step < step) {
-            ++g_playIndex;
-        }
-        // Воспроизводим все действия, привязанные к текущему тику.
-        while (g_playIndex < g_macro.size() && g_macro[g_playIndex].step == step) {
-            MacroAction const& action = g_macro[g_playIndex];
-            GJBaseGameLayer::handleButton(action.push, action.button, action.player == 1);
-            ++g_playIndex;
-        }
-    }
-
-    // Все нажатия/отпускания в игре проходят через handleButton — пишем их.
-    void handleButton(bool down, int button, bool isPlayer1) {
-        GJBaseGameLayer::handleButton(down, button, isPlayer1);
-
-        if (g_recording && !g_playing && !g_resetting) {
-            MacroAction action;
-            action.step   = this->m_currentStep;
-            action.button = button;
-            action.player = isPlayer1 ? 1 : 0;
-            action.push   = down;
-            g_macro.push_back(action);
-            NoctisPopup::refreshCounter();
-        }
-    }
-};
-
-// ----------------------------------------------------------------------------
-// PlayLayer: кнопка-иконка в правом верхнем углу, скорость, resetLevel
-// ----------------------------------------------------------------------------
-
-class $modify(NoctisPlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, dontCreateObjects)) return false;
-
-        // Применяем выбранную скорость к новой сессии уровня.
-        noctisApplySpeed();
-
-        // Маленькая полупрозрачная иконка в правом верхнем углу (удобно жать с телефона).
-        auto winSize = CCDirector::get()->getWinSize();
-
-        auto icon = CCSprite::create("GJ_button_04.png");
-        icon->setOpacity(150);
-        icon->setScale(0.35f);
-        auto iconText = CCLabelBMFont::create("BOT", "bigFont.fnt");
-        iconText->setScale(0.28f);
-        iconText->setPosition({ icon->getContentSize().width / 2.0f,
-                                icon->getContentSize().height / 2.0f });
-        icon->addChild(iconText);
-
-        auto menu = CCMenu::create();
-        menu->setPosition({ 0.0f, 0.0f });
-        auto item = CCMenuItemSpriteExtra::create(
-            icon, this, menu_selector(NoctisPlayLayer::onNoctisButton));
-        item->setPosition({ winSize.width - 55.0f, winSize.height - 27.0f });
-        menu->addChild(item);
-        this->m_uiLayer->addChild(menu, 100);
-
-        return true;
-    }
-
-    void onNoctisButton(CCObject* sender) {
-        if (!m_isPaused) {
-            this->pauseGame(true);
-        }
-        NoctisPopup::create()->show();
-    }
-
-    void resetLevel() {
-        // Перед перезапуском: при записи очищаем макрос и начинаем заново.
-        g_resetting = true;
-        if (g_recording) {
-            g_macro.clear();
-            g_playIndex = 0;
-        }
-        PlayLayer::resetLevel();
-        g_resetting = false;
-        // При воспроизведении рестарт всегда проигрывает макрос с начала.
-        if (g_playing) {
-            g_playIndex = 0;
-        }
-        NoctisPopup::refreshCounter();
-    }
-};
-
-// ----------------------------------------------------------------------------
-// PauseLayer: кнопка открытия окна бота в меню паузы
-// ----------------------------------------------------------------------------
-
-class $modify(NoctisPauseLayer, PauseLayer) {
-    // customSetup вызывается после полной инициализации PauseLayer
-    // (у init(bool) на Windows inline-реализация, поэтому хук тут надёжнее).
+$modify(NoctisPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
 
-        auto winSize = CCDirector::get()->getWinSize();
-
-        auto spr = CCSprite::create("GJ_button_04.png");
-        spr->setScale(0.5f);
-        auto text = CCLabelBMFont::create("NOCTIS", "bigFont.fnt");
-        text->setScale(0.30f);
-        text->setPosition({ spr->getContentSize().width / 2.0f,
-                            spr->getContentSize().height / 2.0f });
-        spr->addChild(text);
-
         auto menu = CCMenu::create();
-        menu->setPosition({ 0.0f, 0.0f });
-        auto item = CCMenuItemSpriteExtra::create(
-            spr, this, menu_selector(NoctisPauseLayer::onNoctisButton));
-        item->setPosition({ winSize.width / 2.0f - 170.0f,
-                            winSize.height / 2.0f - 60.0f });
-        menu->addChild(item);
+        menu->setID("noctis-controls-menu");
+        menu->setPosition({ getContentSize().width / 2.f, 24.f });
+
+        auto addButton = [this, menu](char const* title, SEL_MenuHandler callback) {
+            auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+            label->setScale(0.38f);
+            auto item = CCMenuItemLabel::create(label, this, callback);
+            menu->addChild(item);
+        };
+
+        addButton("REC", menu_selector(NoctisPauseLayer::onNoctisRecord));
+        addButton("PLAY", menu_selector(NoctisPauseLayer::onNoctisPlay));
+        addButton("STOP", menu_selector(NoctisPauseLayer::onNoctisStop));
+        addButton("SAVE", menu_selector(NoctisPauseLayer::onNoctisSave));
+        addButton("LOAD", menu_selector(NoctisPauseLayer::onNoctisLoad));
+        addButton("SPD-", menu_selector(NoctisPauseLayer::onNoctisSpeedDown));
+        addButton("SPD+", menu_selector(NoctisPauseLayer::onNoctisSpeedUp));
+        addButton("LOOP", menu_selector(NoctisPauseLayer::onNoctisLoop));
+        menu->alignItemsHorizontallyWithPadding(7.f);
         this->addChild(menu, 100);
     }
 
-    void onNoctisButton(CCObject* sender) {
-        NoctisPopup::create()->show();
+    void onNoctisRecord(CCObject*) {
+        g_state.startRecording();
+        showStatus("NOCTIS: recording");
     }
-};
 
-// ----------------------------------------------------------------------------
-// MenuLayer: при выходе в главное меню возвращаем обычную скорость
-// ----------------------------------------------------------------------------
+    void onNoctisPlay(CCObject*) {
+        g_state.startPlayback();
+        showStatus("NOCTIS: playback");
+    }
 
-class $modify(NoctisMenuLayer, MenuLayer) {
-    bool init() {
-        if (!MenuLayer::init()) return false;
+    void onNoctisStop(CCObject*) {
+        g_state.stop();
+        showStatus("NOCTIS: stopped");
+    }
 
-        if (g_speedTenths != 10) {
-            g_speedTenths = 10;
-            noctisApplySpeed();
-        }
-        return true;
+    void onNoctisSave(CCObject*) {
+        showStatus(g_state.save() ? "NOCTIS: macro saved" : "NOCTIS: save failed");
+    }
+
+    void onNoctisLoad(CCObject*) {
+        showStatus(g_state.load() ? "NOCTIS: macro loaded" : "NOCTIS: load failed");
+    }
+
+    void onNoctisSpeedDown(CCObject*) {
+        g_state.changeSpeed(-0.1f);
+    }
+
+    void onNoctisSpeedUp(CCObject*) {
+        g_state.changeSpeed(0.1f);
+    }
+
+    void onNoctisLoop(CCObject*) {
+        g_state.autoRestart = !g_state.autoRestart;
+        showStatus(g_state.autoRestart ? "NOCTIS: macro loop ON" : "NOCTIS: macro loop OFF");
     }
 };
