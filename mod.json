@@ -1,13 +1,13 @@
 {
-    "geode": "6.0.0",
-    "gd": {
-        "android": "2.2091",
-        "win": "2.2091"
-    },
-    "id": "noctis.bot",
-    "name": "NOCTIS BOT",
-    "version": "v1.0.0",
-    "developer": "Noctis",
-    "description": "Macro recorder and showcase bot with a dark UI. Record, replay and control game speed.",
-    "tags": ["utility", "bot"]
+	"geode": "5.11.2",
+	"gd": {
+		"android": "2.2081",
+		"win": "2.2081"
+	},
+	"id": "noctis.bot",
+	"name": "NOCTIS BOT",
+	"version": "v1.0.0",
+	"developer": "Noctis",
+	"description": "Macro recorder and showcase bot with a dark UI. Record, replay and control game speed.",
+	"tags": ["utility", "bot"]
 }
